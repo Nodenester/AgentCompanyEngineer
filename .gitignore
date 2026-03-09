@@ -1,0 +1,28 @@
+# .NET build output
+bin/
+obj/
+
+# Build logs
+build.log
+docker_build_output.txt
+
+# Environment files with secrets
+# .env is committed as a template with placeholders
+# Do NOT put real secrets in .env
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+.DS_Store
+nul
+
+# Nested .git directories (submodule artifacts)
+mcp-tools/CodeStructureAnalyzer/.git/
+
+# NuGet
+*.nupkg

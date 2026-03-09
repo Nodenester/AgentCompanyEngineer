@@ -1,0 +1,963 @@
+@page "/chat"
+@rendermode InteractiveServer
+@inject AgentService AgentService
+@inject RedisService RedisService
+@inject NavigationManager NavigationManager
+@inject ILogger<Chat> Logger
+@inject IHttpContextAccessor HttpContextAccessor
+@inject GitHubService GitHubService
+@using Octokit
+@implements IDisposable
+
+<PageTitle>Chat - Persistent Engineer</PageTitle>
+
+<div class="chat-container @GetLayoutClass()">
+    @if (_viewMode == "chat")
+    {
+        <aside class="chat-sidebar">
+            <div class="chat-sidebar-inner">
+                <div class="sidebar-section-header">
+                    <h3>Repos</h3>
+                </div>
+                <div class="sidebar-section-content">
+                    @if (_workspaces.Any())
+                    {
+                        <ul class="workspace-list">
+                            @foreach (var ws in _workspaces)
+                            {
+                                <li class="repo-item-static" title="@ws.Name - Agent has access to all repos">
+                                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                                        <path d="M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5Zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8Z"/>
+                                    </svg>
+                                    <span class="workspace-name">@ws.Name</span>
+                                </li>
+                            }
+                        </ul>
+                        <p class="repo-hint">Agent can access all repos</p>
+                    }
+                    else
+                    {
+                        <p class="no-workspaces">No repos cloned yet</p>
+                    }
+
+                    <button class="btn btn-sm btn-primary add-workspace-btn" @onclick="ShowCreateWorkspaceModal">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                            <path d="M7.75 2a.75.75 0 0 1 .75.75V7h4.25a.75.75 0 0 1 0 1.5H8.5v4.25a.75.75 0 0 1-1.5 0V8.5H2.75a.75.75 0 0 1 0-1.5H7V2.75A.75.75 0 0 1 7.75 2Z"/>
+                        </svg>
+                        <span class="btn-text">Add Workspace</span>
+                    </button>
+
+                    <div class="agent-info-section">
+                        <h4>Agent Info</h4>
+                        @if (_currentAgent != null)
+                        {
+                            <div class="agent-info-panel">
+                                <div class="info-row">
+                                    <span class="info-label">Name</span>
+                                    <span class="info-value">@_currentAgent.Name</span>
+                                </div>
+                                <div class="info-row">
+                                    <span class="info-label">State</span>
+                                    <span class="info-value">@_currentAgent.State</span>
+                                </div>
+                                <div class="info-row">
+                                    <span class="info-label">Workspace</span>
+                                    <span class="info-value">@(_currentAgent.CurrentWorkspace ?? "None")</span>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <p class="no-workspaces">No agent selected</p>
+                        }
+                    </div>
+                </div>
+            </div>
+        </aside>
+    }
+
+    @if (_viewMode == "chat" || _viewMode == "split")
+    {
+        <main class="chat-main">
+            <header class="chat-header">
+                <h2>
+                    @if (_currentAgent != null)
+                    {
+                        <span>@_currentAgent.Name</span>
+                        @if (_redisConnected)
+                        {
+                            <span class="connection-indicator connected" title="Connected to Redis">●</span>
+                        }
+                        else
+                        {
+                            <span class="connection-indicator disconnected" title="Redis not connected">●</span>
+                        }
+                    }
+                    else
+                    {
+                        <span>Select an Agent</span>
+                    }
+                </h2>
+                <div class="header-actions">
+                    @* View Mode Toggle *@
+                    <div class="view-mode-toggle">
+                        <button class="mode-btn @(_viewMode == "chat" ? "active" : "")" @onclick="@(() => SetViewMode("chat"))" title="Chat Only">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                                <path d="M1.5 2.75a.25.25 0 0 1 .25-.25h12.5a.25.25 0 0 1 .25.25v8.5a.25.25 0 0 1-.25.25h-6.5a.75.75 0 0 0-.53.22L4.5 14.44v-2.19a.75.75 0 0 0-.75-.75h-2a.25.25 0 0 1-.25-.25v-8.5Z"/>
+                            </svg>
+                        </button>
+                        <button class="mode-btn @(_viewMode == "split" ? "active" : "")" @onclick="@(() => SetViewMode("split"))" title="Split View">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                                <path d="M0 2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25V2.75ZM7.5 2.5v11h6.75a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25H7.5ZM6 2.5H1.75a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25H6V2.5Z"/>
+                            </svg>
+                        </button>
+                        <button class="mode-btn @(_viewMode == "fullscreen" ? "active" : "")" @onclick="@(() => SetViewMode("fullscreen"))" title="Fullscreen VNC">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                                <path d="M1.75 10a.75.75 0 0 1 .75.75v2.5c0 .138.112.25.25.25h2.5a.75.75 0 0 1 0 1.5h-2.5A1.75 1.75 0 0 1 1 13.25v-2.5a.75.75 0 0 1 .75-.75Zm12.5 0a.75.75 0 0 1 .75.75v2.5A1.75 1.75 0 0 1 13.25 15h-2.5a.75.75 0 0 1 0-1.5h2.5a.25.25 0 0 0 .25-.25v-2.5a.75.75 0 0 1 .75-.75ZM2.75 1A1.75 1.75 0 0 0 1 2.75v2.5a.75.75 0 0 0 1.5 0v-2.5a.25.25 0 0 1 .25-.25h2.5a.75.75 0 0 0 0-1.5h-2.5Zm10.5 0h-2.5a.75.75 0 0 0 0 1.5h2.5a.25.25 0 0 1 .25.25v2.5a.75.75 0 0 0 1.5 0v-2.5A1.75 1.75 0 0 0 13.25 1Z"/>
+                            </svg>
+                        </button>
+                    </div>
+                    <button class="btn btn-sm btn-secondary" @onclick="TakeScreenshot" disabled="@(_currentAgent == null)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                            <path d="M16 3.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 0 12.5v-9A1.5 1.5 0 0 1 1.5 2h13A1.5 1.5 0 0 1 16 3.5ZM1.5 3a.5.5 0 0 0-.5.5v9a.5.5 0 0 0 .5.5h13a.5.5 0 0 0 .5-.5v-9a.5.5 0 0 0-.5-.5h-13Z"/>
+                            <path d="M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM6 8a2 2 0 1 1 4 0 2 2 0 0 1-4 0Z"/>
+                        </svg>
+                        Screenshot
+                    </button>
+                    <button class="btn btn-sm btn-danger" @onclick="StopTask" disabled="@(_currentAgent?.State != AgentState.Running)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                            <path d="M4.5 4.5h7v7h-7v-7Z"/>
+                        </svg>
+                        Stop
+                    </button>
+                </div>
+            </header>
+
+            <div class="chat-messages" @ref="_messagesContainer">
+                @foreach (var message in _messages)
+                {
+                    <div class="message @GetMessageClass(message.Type)">
+                        <div class="message-header">
+                            <span class="message-type">@GetMessageTypeLabel(message.Type)</span>
+                            <span class="message-time">@message.Timestamp.ToString("HH:mm:ss")</span>
+                        </div>
+                        <div class="message-content">
+                            @if (message.Type == MessageType.Screenshot && message.Metadata?.ContainsKey("imageData") == true)
+                            {
+                                <img src="data:image/png;base64,@message.Metadata["imageData"]" alt="Screenshot" class="screenshot" />
+                            }
+                            else
+                            {
+                                <pre>@message.Content</pre>
+                            }
+                        </div>
+                    </div>
+                }
+                @if (_currentAgent?.State == AgentState.Running)
+                {
+                    <div class="message message-generating">
+                        <div class="generating-indicator">
+                            <span class="dot"></span>
+                            <span class="dot"></span>
+                            <span class="dot"></span>
+                            <span class="generating-text">Agent is thinking...</span>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <div class="chat-input">
+                <textarea
+                    @bind="_inputMessage"
+                    @bind:event="oninput"
+                    @onkeydown="HandleKeyDown"
+                    placeholder="Enter a task or message... (Use /cross-workspace-loop ws1,ws2 &quot;task&quot; for multi-repo)"
+                    rows="1"
+                    disabled="@(_currentAgent == null)">
+                </textarea>
+                @if (_workspaces.Count >= 2)
+                {
+                    <button class="btn btn-secondary cross-workspace-btn" @onclick="ShowCrossWorkspaceModal" disabled="@(_currentAgent == null)" title="Cross-Workspace Task">
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                            <path d="M0 1.75C0 .784.784 0 1.75 0h12.5C15.216 0 16 .784 16 1.75v3.585a2.5 2.5 0 0 1 0 4.33v4.585A1.75 1.75 0 0 1 14.25 16H1.75A1.75 1.75 0 0 1 0 14.25V1.75Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25V1.75a.25.25 0 0 0-.25-.25H1.75ZM8 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/>
+                        </svg>
+                    </button>
+                }
+                <button class="btn btn-primary send-btn" @onclick="SendMessage" disabled="@(string.IsNullOrWhiteSpace(_inputMessage) || _currentAgent == null)">
+                    Send
+                </button>
+            </div>
+        </main>
+    }
+
+    @if (_viewMode == "split" || _viewMode == "fullscreen")
+    {
+        <div class="vnc-panel @GetVncPanelClass()">
+            @if (_viewMode == "fullscreen")
+            {
+                <div class="vnc-fullscreen-header">
+                    <button class="btn btn-sm btn-secondary" @onclick="@(() => SetViewMode("split"))" title="Exit Fullscreen">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                            <path d="M5.5 1a.75.75 0 0 0 0 1.5h.75v.75a.75.75 0 0 0 1.5 0V1.75a.75.75 0 0 0-.75-.75h-1.5ZM8.75 1a.75.75 0 0 0-.75.75v1.5a.75.75 0 0 0 1.5 0V2.5h.75a.75.75 0 0 0 0-1.5h-1.5ZM5.5 13.5a.75.75 0 0 1 0 1.5h1.5a.75.75 0 0 1 .75-.75v-1.5a.75.75 0 0 1-1.5 0v.75H5.5ZM9.5 13.5v-.75a.75.75 0 0 1 1.5 0v1.5a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h.75Z"/>
+                        </svg>
+                        Exit Fullscreen
+                    </button>
+                    @if (_currentAgent != null)
+                    {
+                        <span class="agent-name">@_currentAgent.Name</span>
+                    }
+                </div>
+            }
+            @if (!string.IsNullOrEmpty(_currentAgent?.VncUrl))
+            {
+                <iframe src="@_currentAgent.VncUrl" class="vnc-frame"></iframe>
+            }
+            else
+            {
+                <div class="vnc-empty-state">
+                    <svg width="64" height="64" viewBox="0 0 16 16" fill="currentColor" style="opacity: 0.2; margin-bottom: 1rem;">
+                        <path d="M1.75 2.5a.25.25 0 0 0-.25.25v9.5c0 .138.112.25.25.25h12.5a.25.25 0 0 0 .25-.25v-9.5a.25.25 0 0 0-.25-.25H1.75ZM0 2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v9.5A1.75 1.75 0 0 1 14.25 15h-5.5v1.25h1.5a.75.75 0 0 1 0 1.5h-4.5a.75.75 0 0 1 0-1.5h1.5V15h-5.5A1.75 1.75 0 0 1 0 13.25v-9.5Z"/>
+                    </svg>
+                    <p>No desktop available</p>
+                    <p style="font-size: 0.875rem;">Select an agent with VNC enabled</p>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@if (_showCreateWorkspaceModal)
+{
+    <div class="modal-backdrop" @onclick="HideCreateWorkspaceModal">
+        <div class="modal modal-sm" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h3>Clone Repository</h3>
+                <button class="close-btn" @onclick="HideCreateWorkspaceModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                @if (!string.IsNullOrEmpty(_workspaceError))
+                {
+                    <div class="error-message">@_workspaceError</div>
+                }
+                <div class="form-group">
+                    <label for="wsName">Folder Name</label>
+                    <input type="text" id="wsName" @bind="_newWorkspaceName" placeholder="my-project" />
+                </div>
+
+                @if (_isAuthenticated && _userRepos.Any())
+                {
+                    <div class="form-group">
+                        <label>Your Repos</label>
+                        <select class="form-select" @onchange="OnRepoSelected">
+                            <option value="">-- Select a repo --</option>
+                            @foreach (var repo in _userRepos.Take(50))
+                            {
+                                <option value="@repo.CloneUrl">@repo.FullName</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="divider-text">or enter URL</div>
+                }
+
+                <div class="form-group">
+                    <label for="repoUrl">Git URL</label>
+                    <input type="text" id="repoUrl" @bind="_newRepoUrl" placeholder="https://github.com/user/repo" />
+                </div>
+                <div class="form-group">
+                    <label for="branch">Branch</label>
+                    <input type="text" id="branch" @bind="_newBranch" placeholder="main" />
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" @onclick="HideCreateWorkspaceModal">Cancel</button>
+                <button class="btn btn-primary" @onclick="CreateWorkspace" disabled="@(!CanCreateWorkspace || _isCreatingWorkspace)">
+                    @(_isCreatingWorkspace ? "Cloning..." : "Clone")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_showCrossWorkspaceModal)
+{
+    <div class="modal-backdrop" @onclick="HideCrossWorkspaceModal">
+        <div class="modal" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Cross-Workspace Task</h2>
+                <button class="close-btn" @onclick="HideCrossWorkspaceModal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="modal-description">Select multiple workspaces to coordinate changes across repositories.</p>
+
+                <div class="form-group">
+                    <label>Select Workspaces (at least 2)</label>
+                    <div class="workspace-checkboxes">
+                        @foreach (var ws in _workspaces)
+                        {
+                            <label class="checkbox-label @(_selectedWorkspaces.Contains(ws.Name) ? "selected" : "")">
+                                <input type="checkbox"
+                                       checked="@_selectedWorkspaces.Contains(ws.Name)"
+                                       @onchange="() => ToggleWorkspaceSelection(ws.Name)" />
+                                <span class="checkbox-text">@ws.Name</span>
+                            </label>
+                        }
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="crossWsTask">Task Description</label>
+                    <textarea id="crossWsTask"
+                              @bind="_crossWorkspaceTask"
+                              placeholder="e.g., Add user profile API in backend and update the frontend to display it"
+                              rows="3"></textarea>
+                </div>
+
+                <div class="form-group preview">
+                    <label>Command Preview</label>
+                    <code class="command-preview">/cross-workspace-loop @string.Join(",", _selectedWorkspaces) "@_crossWorkspaceTask"</code>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" @onclick="HideCrossWorkspaceModal">Cancel</button>
+                <button class="btn btn-primary" @onclick="SendCrossWorkspaceTask" disabled="@(_selectedWorkspaces.Count < 2 || string.IsNullOrWhiteSpace(_crossWorkspaceTask))">
+                    Start Cross-Workspace Task
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private Agent? _currentAgent;
+    private List<ChatMessage> _messages = new();
+    private List<Workspace> _workspaces = new();
+    private string _inputMessage = "";
+    private string _viewMode = "chat";  // chat, split, fullscreen
+    private bool _sidebarCollapsed = false;
+    private bool _showCreateWorkspaceModal;
+    private bool _showCrossWorkspaceModal;
+    private HashSet<string> _selectedWorkspaces = new();
+    private string _crossWorkspaceTask = "";
+    private string _workspaceError = "";
+
+    // GitHub repo/branch selection
+    private IReadOnlyList<Repository> _userRepos = new List<Repository>();
+    private IReadOnlyList<Branch> _repoBranches = new List<Branch>();
+    private Repository? _selectedRepo;
+    private string _repoSearchQuery = "";
+    private string _defaultBranch = "main";
+    private bool _isLoadingRepos;
+    private bool _isLoadingBranches;
+    private bool _isCreatingWorkspace;
+    private bool _isAuthenticated => HttpContextAccessor.HttpContext?.User?.Identity?.IsAuthenticated ?? false;
+    private string? _userAccessToken => HttpContextAccessor.HttpContext?.User?.FindFirst("access_token")?.Value;
+
+    private IEnumerable<Repository> FilteredRepos => string.IsNullOrWhiteSpace(_repoSearchQuery)
+        ? _userRepos
+        : _userRepos.Where(r => r.FullName.Contains(_repoSearchQuery, StringComparison.OrdinalIgnoreCase));
+
+    private bool CanCreateWorkspace => !string.IsNullOrWhiteSpace(_newWorkspaceName) &&
+        !string.IsNullOrWhiteSpace(_newRepoUrl);
+    private string _newWorkspaceName = "";
+    private string _newRepoUrl = "";
+    private string _newBranch = "main";
+    private ElementReference _messagesContainer;
+    private Action<AgentEvent>? _eventHandler;
+    private bool _redisConnected;
+
+    [SupplyParameterFromQuery(Name = "agent")]
+    public string? AgentId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "mode")]
+    public string? Mode { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Set initial view mode from query parameter
+        if (!string.IsNullOrEmpty(Mode) && (Mode == "chat" || Mode == "split" || Mode == "fullscreen"))
+        {
+            _viewMode = Mode;
+        }
+
+        // Connect to Redis (non-blocking)
+        _redisConnected = await RedisService.ConnectAsync();
+
+        // Get agent from query parameter or use first available
+        if (!string.IsNullOrEmpty(AgentId))
+        {
+            _currentAgent = AgentService.GetAgent(AgentId);
+        }
+        else
+        {
+            _currentAgent = AgentService.GetAgents().FirstOrDefault();
+        }
+
+        if (_currentAgent != null && _redisConnected)
+        {
+            await SubscribeToAgentEvents();
+            // Ping agent to check if it's alive and trigger state transition
+            await RedisService.PingAsync(_currentAgent.Id);
+            await RequestStatus();
+        }
+        else if (_currentAgent != null && !_redisConnected)
+        {
+            AddMessage(MessageType.Error, "Cannot connect to agent - Redis not available");
+        }
+    }
+
+    private void ToggleChatSidebar()
+    {
+        _sidebarCollapsed = !_sidebarCollapsed;
+    }
+
+    private void SetViewMode(string mode)
+    {
+        _viewMode = mode;
+        // Update URL without navigation
+        var uri = NavigationManager.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            { "agent", AgentId },
+            { "mode", mode }
+        });
+        NavigationManager.NavigateTo(uri, forceLoad: false, replace: true);
+    }
+
+    private string GetLayoutClass() => _viewMode switch
+    {
+        "chat" => "layout-chat-only",
+        "split" => "layout-split",
+        "fullscreen" => "layout-fullscreen",
+        _ => "layout-chat-only"
+    };
+
+    private string GetVncPanelClass() => _viewMode switch
+    {
+        "split" => "vnc-panel-split",
+        "fullscreen" => "vnc-panel-fullscreen",
+        _ => ""
+    };
+
+    private async Task SubscribeToAgentEvents()
+    {
+        if (_currentAgent == null || !_redisConnected) return;
+
+        _eventHandler = HandleAgentEvent;
+        await RedisService.SubscribeToEventsAsync(_currentAgent.Id, _eventHandler);
+    }
+
+    private void HandleAgentEvent(AgentEvent agentEvent)
+    {
+        InvokeAsync(() =>
+        {
+            switch (agentEvent.Type)
+            {
+                case "claude_output":
+                    // Parse Claude's stream-json format
+                    var outputText = ParseClaudeOutput(agentEvent.Data);
+                    if (!string.IsNullOrWhiteSpace(outputText))
+                    {
+                        AddMessage(MessageType.AgentOutput, outputText);
+                    }
+                    break;
+
+                case "task_started":
+                    // Silent - just update state
+                    if (_currentAgent != null) _currentAgent.State = AgentState.Running;
+                    break;
+
+                case "task_completed":
+                    // Silent - just update state
+                    if (_currentAgent != null) _currentAgent.State = AgentState.Idle;
+                    break;
+
+                case "task_stopped":
+                    AddMessage(MessageType.SystemMessage, "Stopped");
+                    if (_currentAgent != null) _currentAgent.State = AgentState.Idle;
+                    break;
+
+                case "screenshot":
+                    if (agentEvent.Data.TryGetValue("data", out var imageData))
+                    {
+                        var msg = new ChatMessage
+                        {
+                            Type = MessageType.Screenshot,
+                            Content = "Screenshot",
+                            Metadata = new Dictionary<string, object> { { "imageData", imageData! } }
+                        };
+                        _messages.Add(msg);
+                    }
+                    break;
+
+                // workspace_created and workspace_switched handled in default case block
+
+                case "status":
+                    // Update workspaces
+                    if (agentEvent.Data.TryGetValue("workspaces", out var wsData) && wsData is System.Text.Json.JsonElement wsArray)
+                    {
+                        _workspaces = wsArray.EnumerateArray()
+                            .Select(ws => new Workspace
+                            {
+                                Name = ws.GetProperty("name").GetString() ?? "",
+                                Path = ws.GetProperty("path").GetString() ?? "",
+                                RepoUrl = ws.TryGetProperty("repo_url", out var url) ? url.GetString() ?? "" : "",
+                                Branch = ws.TryGetProperty("branch", out var branch) ? branch.GetString() ?? "" : ""
+                            })
+                            .ToList();
+                    }
+                    break;
+
+                case "error":
+                    AddMessage(MessageType.Error, agentEvent.Data.GetValueOrDefault("message")?.ToString() ?? "Unknown error");
+                    break;
+
+                case "task_queued":
+                    // Show user that their message was queued
+                    var queuedTask = agentEvent.Data.GetValueOrDefault("task")?.ToString() ?? "";
+                    var position = agentEvent.Data.GetValueOrDefault("position")?.ToString() ?? "1";
+                    AddMessage(MessageType.SystemMessage, $"Message queued (#{position}). Will process after current task.");
+                    break;
+
+                case "task_dequeued":
+                    // Show that a queued task is starting
+                    var dequeuedTask = agentEvent.Data.GetValueOrDefault("task")?.ToString() ?? "";
+                    var remaining = agentEvent.Data.GetValueOrDefault("remaining")?.ToString() ?? "0";
+                    var remainingInfo = remaining != "0" ? $" ({remaining} more in queue)" : "";
+                    AddMessage(MessageType.SystemMessage, $"Processing queued message{remainingInfo}...");
+                    break;
+
+                case "state_change":
+                    // Silent - just update state
+                    var newState = agentEvent.Data.GetValueOrDefault("state")?.ToString() ?? "unknown";
+                    if (_currentAgent != null)
+                    {
+                        var agentState = newState == "running" ? AgentState.Running : AgentState.Idle;
+                        _currentAgent.State = agentState;
+                        AgentService.UpdateAgentState(_currentAgent.Id, agentState);
+                    }
+                    break;
+
+                case "info":
+                    // Only show non-empty info messages
+                    var infoMsg = agentEvent.Data.GetValueOrDefault("message")?.ToString() ?? "";
+                    if (!string.IsNullOrWhiteSpace(infoMsg))
+                        AddMessage(MessageType.SystemMessage, infoMsg);
+                    break;
+
+                case "daemon_started":
+                    // Show ready message and transition from Starting to Idle
+                    if (_currentAgent != null)
+                    {
+                        _currentAgent.State = AgentState.Idle;
+                        AgentService.UpdateAgentState(_currentAgent.Id, AgentState.Idle);
+                        AddMessage(MessageType.SystemMessage, "Agent is ready!");
+                    }
+                    break;
+
+                case "daemon_stopped":
+                    AddMessage(MessageType.Error, "Agent disconnected");
+                    break;
+
+                case "workspace_deleted":
+                case "workspace_created":
+                case "workspace_switched":
+                    // Silent - workspace events handled elsewhere
+                    if (agentEvent.Type == "workspace_switched" && _currentAgent != null)
+                        _currentAgent.CurrentWorkspace = agentEvent.Data.GetValueOrDefault("name")?.ToString();
+                    break;
+
+                case "pong":
+                    // Silent - just update state if needed
+                    if (_currentAgent != null && _currentAgent.State == AgentState.Starting)
+                    {
+                        _currentAgent.State = AgentState.Idle;
+                        AgentService.UpdateAgentState(_currentAgent.Id, AgentState.Idle);
+                    }
+                    break;
+
+                default:
+                    // Silent - just log
+                    Logger.LogDebug("Event: {Type}", agentEvent.Type);
+                    break;
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private void AddMessage(MessageType type, string content)
+    {
+        _messages.Add(new ChatMessage
+        {
+            Type = type,
+            Content = content
+        });
+    }
+
+    private async Task SendMessage()
+    {
+        if (string.IsNullOrWhiteSpace(_inputMessage) || _currentAgent == null) return;
+
+        var message = _inputMessage.Trim();
+        _inputMessage = ""; // Clear input immediately
+
+        // Add user message to chat
+        AddMessage(MessageType.UserInput, message);
+
+        // Immediately show thinking indicator (optimistic update)
+        _currentAgent.State = AgentState.Running;
+        AgentService.UpdateAgentState(_currentAgent.Id, AgentState.Running);
+
+        await InvokeAsync(StateHasChanged); // Force UI update
+
+        try
+        {
+            // Send task to agent
+            await RedisService.SendTaskAsync(_currentAgent.Id, message);
+        }
+        catch (Exception ex)
+        {
+            AddMessage(MessageType.Error, $"Failed to send: {ex.Message}");
+            StateHasChanged();
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey)
+        {
+            await SendMessage();
+        }
+    }
+
+    private async Task TakeScreenshot()
+    {
+        if (_currentAgent == null) return;
+        await RedisService.RequestScreenshotAsync(_currentAgent.Id);
+    }
+
+    private async Task StopTask()
+    {
+        if (_currentAgent == null) return;
+        await RedisService.StopTaskAsync(_currentAgent.Id);
+    }
+
+    private async Task RequestStatus()
+    {
+        if (_currentAgent == null) return;
+        await RedisService.RequestStatusAsync(_currentAgent.Id);
+    }
+
+    private async Task SwitchWorkspace(string name)
+    {
+        if (_currentAgent == null) return;
+        await RedisService.SwitchWorkspaceAsync(_currentAgent.Id, name);
+    }
+
+    private async Task ShowCreateWorkspaceModal()
+    {
+        _showCreateWorkspaceModal = true;
+        _newWorkspaceName = "";
+        _newRepoUrl = "";
+        _newBranch = "main";
+        _workspaceError = "";
+
+        // Load GitHub repos if authenticated and not already loaded
+        if (_isAuthenticated && !string.IsNullOrEmpty(_userAccessToken) && !_userRepos.Any())
+        {
+            await LoadUserRepos();
+        }
+    }
+
+    private void HideCreateWorkspaceModal()
+    {
+        _showCreateWorkspaceModal = false;
+        _workspaceError = "";
+    }
+
+    private void OnRepoSelected(ChangeEventArgs e)
+    {
+        var url = e.Value?.ToString();
+        if (!string.IsNullOrEmpty(url))
+        {
+            _newRepoUrl = url;
+            // Auto-fill folder name from repo name
+            var repoName = url.Split('/').LastOrDefault()?.Replace(".git", "") ?? "";
+            if (string.IsNullOrEmpty(_newWorkspaceName))
+            {
+                _newWorkspaceName = repoName;
+            }
+        }
+    }
+
+    private void ShowCrossWorkspaceModal()
+    {
+        _showCrossWorkspaceModal = true;
+        _selectedWorkspaces.Clear();
+        _crossWorkspaceTask = "";
+    }
+
+    private void HideCrossWorkspaceModal()
+    {
+        _showCrossWorkspaceModal = false;
+        _selectedWorkspaces.Clear();
+        _crossWorkspaceTask = "";
+    }
+
+    private void ToggleWorkspaceSelection(string workspaceName)
+    {
+        if (_selectedWorkspaces.Contains(workspaceName))
+            _selectedWorkspaces.Remove(workspaceName);
+        else
+            _selectedWorkspaces.Add(workspaceName);
+    }
+
+    private async Task SendCrossWorkspaceTask()
+    {
+        if (_currentAgent == null || _selectedWorkspaces.Count < 2 || string.IsNullOrWhiteSpace(_crossWorkspaceTask))
+            return;
+
+        // Add user message to chat
+        var displayMsg = $"[Cross-workspace: {string.Join(", ", _selectedWorkspaces)}] {_crossWorkspaceTask}";
+        AddMessage(MessageType.UserInput, displayMsg);
+
+        // Immediately show thinking indicator
+        _currentAgent.State = AgentState.Running;
+        AgentService.UpdateAgentState(_currentAgent.Id, AgentState.Running);
+
+        try
+        {
+            await RedisService.SendCrossWorkspaceTaskAsync(_currentAgent.Id, _crossWorkspaceTask, _selectedWorkspaces);
+            HideCrossWorkspaceModal();
+        }
+        catch (Exception ex)
+        {
+            AddMessage(MessageType.Error, $"Failed to send: {ex.Message}");
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task LoadUserRepos()
+    {
+        if (string.IsNullOrEmpty(_userAccessToken)) return;
+
+        _isLoadingRepos = true;
+        StateHasChanged();
+
+        try
+        {
+            _userRepos = await GitHubService.GetUserRepositoriesAsync(_userAccessToken);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to load user repositories");
+        }
+        finally
+        {
+            _isLoadingRepos = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SelectRepo(Repository repo)
+    {
+        _selectedRepo = repo;
+        _newRepoUrl = repo.CloneUrl;
+        _newWorkspaceName = repo.Name.ToLower().Replace(" ", "-");
+        _repoBranches = new List<Branch>();
+        _newBranch = "main";
+
+        // Load branches for selected repo
+        if (!string.IsNullOrEmpty(_userAccessToken))
+        {
+            _isLoadingBranches = true;
+            StateHasChanged();
+
+            try
+            {
+                _repoBranches = await GitHubService.GetBranchesAsync(_userAccessToken, repo.Owner.Login, repo.Name);
+                _defaultBranch = await GitHubService.GetDefaultBranchAsync(_userAccessToken, repo.Owner.Login, repo.Name) ?? "main";
+                _newBranch = _defaultBranch;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Failed to load branches for {Repo}", repo.FullName);
+            }
+            finally
+            {
+                _isLoadingBranches = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private void SelectBranch(string branchName)
+    {
+        _newBranch = branchName;
+    }
+
+    private async Task CreateWorkspace()
+    {
+        if (!CanCreateWorkspace || _currentAgent == null)
+            return;
+
+        _workspaceError = "";
+        _isCreatingWorkspace = true;
+        StateHasChanged();
+
+        try
+        {
+            var repoUrl = _newRepoUrl.Trim();
+            var branch = string.IsNullOrWhiteSpace(_newBranch) ? "main" : _newBranch.Trim();
+
+            // Use logged-in user's GitHub token if available for private repos
+            var githubToken = _userAccessToken;
+
+            Logger.LogInformation("Creating workspace: {Name} from {Url}", _newWorkspaceName, repoUrl);
+            await RedisService.CreateWorkspaceAsync(_currentAgent.Id, _newWorkspaceName.Trim(), repoUrl, branch, githubToken);
+
+            // Add a message to chat
+            _messages.Add(new ChatMessage
+            {
+                Type = MessageType.SystemMessage,
+                Content = $"Cloning repository {repoUrl} to {_newWorkspaceName}...",
+                Timestamp = DateTime.UtcNow
+            });
+
+            HideCreateWorkspaceModal();
+
+            // Refresh workspaces list after a short delay
+            await Task.Delay(3000);
+            await RedisService.RequestStatusAsync(_currentAgent.Id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to create workspace");
+            _workspaceError = $"Failed: {ex.Message}";
+        }
+        finally
+        {
+            _isCreatingWorkspace = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// Parse Claude's stream-json output format and extract readable text.
+    /// </summary>
+    private string ParseClaudeOutput(Dictionary<string, object> data)
+    {
+        try
+        {
+            // Check if this is raw JSON that needs parsing
+            if (data.Count == 1 && data.Values.First() is System.Text.Json.JsonElement rootElement)
+            {
+                return ParseJsonElement(rootElement);
+            }
+
+            // Try to get type from data
+            if (data.TryGetValue("type", out var typeObj))
+            {
+                var type = typeObj?.ToString();
+
+                // Skip these message types entirely
+                if (type == "system") return "";
+                if (type == "result") return ""; // Skip result - we already show assistant message
+                if (type == "user") return ""; // Skip user/tool_result messages
+
+                // Handle assistant messages - extract text from content array
+                if (type == "assistant" && data.TryGetValue("message", out var msgObj))
+                {
+                    if (msgObj is System.Text.Json.JsonElement msgElement)
+                    {
+                        return ExtractAssistantText(msgElement);
+                    }
+                }
+            }
+
+            // Fallback: if there's a "text" key, use it
+            if (data.TryGetValue("text", out var textObj))
+                return textObj?.ToString() ?? "";
+
+            // Skip anything else - don't show raw JSON
+            return "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private string ParseJsonElement(System.Text.Json.JsonElement element)
+    {
+        try
+        {
+            if (element.TryGetProperty("type", out var typeProp))
+            {
+                var type = typeProp.GetString();
+                // Skip these types
+                if (type == "system" || type == "result" || type == "user") return "";
+                // Only show assistant messages
+                if (type == "assistant" && element.TryGetProperty("message", out var msg))
+                    return ExtractAssistantText(msg);
+            }
+            return "";
+        }
+        catch { return ""; }
+    }
+
+    private string ExtractAssistantText(System.Text.Json.JsonElement message)
+    {
+        try
+        {
+            if (message.TryGetProperty("content", out var content) && content.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                var texts = new List<string>();
+                foreach (var item in content.EnumerateArray())
+                {
+                    if (item.TryGetProperty("type", out var itemType) && itemType.GetString() == "text")
+                    {
+                        if (item.TryGetProperty("text", out var textProp))
+                            texts.Add(textProp.GetString() ?? "");
+                    }
+                    else if (item.TryGetProperty("type", out var toolType) && toolType.GetString() == "tool_use")
+                    {
+                        if (item.TryGetProperty("name", out var toolName))
+                            texts.Add($"[Using tool: {toolName.GetString()}]");
+                    }
+                }
+                return string.Join("\n", texts);
+            }
+            return "";
+        }
+        catch { return ""; }
+    }
+
+    private string GetMessageClass(MessageType type) => type switch
+    {
+        MessageType.UserInput => "message-user",
+        MessageType.AgentOutput => "message-agent",
+        MessageType.SystemMessage => "message-system",
+        MessageType.Error => "message-error",
+        MessageType.Screenshot => "message-screenshot",
+        _ => ""
+    };
+
+    private string GetMessageTypeLabel(MessageType type) => type switch
+    {
+        MessageType.UserInput => "You",
+        MessageType.AgentOutput => "Agent",
+        MessageType.SystemMessage => "System",
+        MessageType.Error => "Error",
+        MessageType.Screenshot => "Screenshot",
+        _ => ""
+    };
+
+    public async void Dispose()
+    {
+        if (_currentAgent != null && _eventHandler != null)
+        {
+            await RedisService.UnsubscribeFromEventsAsync(_currentAgent.Id, _eventHandler);
+        }
+    }
+}

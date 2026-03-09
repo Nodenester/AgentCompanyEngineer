@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>AgentCompanyEngineer</RootNamespace>
+    <AssemblyName>AgentCompanyEngineer</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <!-- Disable static web assets to allow project reference from another web project -->
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+  </PropertyGroup>
+
+  <!-- Exclude Docker-specific folders from compilation (built inside container) -->
+  <ItemGroup>
+    <Compile Remove="mcp-tools\**" />
+    <Compile Remove="daemon\**" />
+    <Compile Remove="plugins\**" />
+    <Compile Remove="credentials\**" />
+    <Content Remove="mcp-tools\**" />
+    <Content Remove="daemon\**" />
+    <Content Remove="plugins\**" />
+    <Content Remove="credentials\**" />
+    <None Remove="mcp-tools\**" />
+    <None Remove="daemon\**" />
+    <None Remove="plugins\**" />
+    <None Remove="credentials\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AspNet.Security.OAuth.GitHub" Version="8.2.0" />
+    <PackageReference Include="DotNetEnv" Version="3.1.1" />
+    <PackageReference Include="StackExchange.Redis" Version="2.7.33" />
+    <PackageReference Include="Docker.DotNet" Version="3.125.15" />
+    <PackageReference Include="Octokit" Version="14.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="9.0.0" />
+  </ItemGroup>
+
+</Project>
